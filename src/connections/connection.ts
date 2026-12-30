@@ -30,6 +30,8 @@ abstract class Connection {
 
     protected textEncoder: TextEncoder = new TextEncoder();
     private textDecoder: TextDecoder = new TextDecoder();
+    // Keeps a character that is split across two reads until the rest arrives
+    private collectDecoder: TextDecoder = new TextDecoder();
     private specialForceOutputFlag: boolean = false;
     private catchOk: boolean = false;
     private isRunBusy = false;
@@ -373,7 +375,7 @@ abstract class Connection {
                     }
                 }
 
-                this.collectedData += this.textDecoder.decode(values);
+                this.collectedData += this.collectDecoder.decode(values, { stream: true });
 
                 // If raw flag set true, collect raw data for now
                 if (this.isCollectedRawData == true) {
@@ -398,6 +400,7 @@ abstract class Connection {
     startReaduntil(str: string) {
         this.readUntilStr = str;
         this.collectedData = '';
+        this.collectDecoder = new TextDecoder();
     }
 
     // Will stall js until finds line set by startReaduntil().
