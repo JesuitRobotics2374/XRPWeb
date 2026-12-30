@@ -57,8 +57,8 @@ function pickImage(map: Record<string, string>, key: string, fallback: string): 
  *    board cases).
  * 4. Once connected, also wait for `CommandToXRPMgr.BUSY` to clear. The
  *    auto-connect path runs `connectCallback` (getToREPL, getOnBoardFSTree,
- *    getToNormal, …) in the background, and uploadFile is a silent no-op
- *    while BUSY, so we must let that settle before copying project files.
+ *    getToNormal, …) in the background, and uploadFile only
+ *    waits a few seconds for BUSY to clear, so we must let that settle before copying project files.
  */
 async function waitForUsbReady(timeoutMs: number, bootDelayMs: number = 6000): Promise<boolean> {
     const app = AppMgr.getInstance();

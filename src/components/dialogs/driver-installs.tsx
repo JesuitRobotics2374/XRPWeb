@@ -1,3 +1,4 @@
+import { SaveError, saveErrorMessage } from '@/utils/save-error';
 import { CommandToXRPMgr } from '@/managers/commandstoxrpmgr';
 import { Constants } from '@/utils/constants';
 import { useEffect, useState } from 'react';
@@ -98,6 +99,7 @@ function XRPDriverInstallDlg({toggleDialog}: XRPDriverInstallsProps) {
         console.log('Installing driver package:', packageData);
         // Here you would add the logic to install the driver using the package data
 
+        let failure: string | undefined;
         if (packageData.urls) {
             AppMgr.getInstance().emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);                   
             for (const url in packageData.urls) {
@@ -124,10 +126,17 @@ function XRPDriverInstallDlg({toggleDialog}: XRPDriverInstallsProps) {
                         });
                     })
                     .catch((error) => {
-                        console.error('Failed to download driver file:', error);
+                        console.error('Failed to install driver file:', error);
+                        if (error instanceof SaveError) {
+                            failure ??= saveErrorMessage(error, fileUrl[0]);
+                        }
                     });
             }
             toggleDialog();
+            if (failure !== undefined) {
+                AppMgr.getInstance().emit(EventType.EVENT_ALERT, failure);
+                return;
+            }
         }
 
         // check for dependencies and install them second

@@ -253,6 +253,26 @@
         "sendMessage": "Enviar mensaje",
         "buddyTyping": "El Compañero de Código XRP está escribiendo..."
     },
+    "save": {
+        "toXrp": "Guardado en {{xrp}}",
+        "toDrive": "Guardado en Google Drive",
+        "toBoth": "Guardado en Google Drive y en {{xrp}}",
+        "toDriveOnly": "Guardado en Google Drive. La copia en {{xrp}} se actualizará la próxima vez que ejecute el programa.",
+        "changesKept": "Sus cambios siguen en esta pestaña.",
+        "failed": {
+            "running": "{{name}} no se guardó porque hay un programa en ejecución en el XRP. Deténgalo y vuelva a guardar.",
+            "busy": "{{name}} no se guardó porque el XRP está ocupado. Espere un momento y vuelva a guardar.",
+            "not-connected": "{{name}} no se guardó porque el XRP no está conectado. Conéctelo y vuelva a guardar.",
+            "interrupted": "{{name}} no se guardó porque se perdió la conexión con el XRP. Vuelva a conectarlo y guarde de nuevo.",
+            "not-confirmed": "El XRP no confirmó que {{name}} se haya guardado. Presione el botón de reinicio del XRP, vuelva a conectarlo y guarde de nuevo.",
+            "damaged": "{{name}} no se guardó porque una parte se perdió en el envío al XRP. Vuelva a guardar.",
+            "no-space": "{{name}} no se guardó porque el XRP no tiene espacio de almacenamiento. Elimine archivos que ya no necesite y vuelva a guardar.",
+            "too-large": "{{name}} no se guardó porque ocupa más de 2 MB.",
+            "xrp-error": "{{name}} no se guardó porque el XRP no pudo escribir el archivo. Compruebe que su carpeta todavía exista y vuelva a guardar.",
+            "drive": "{{name}} no se guardó en Google Drive. Compruebe la conexión a Internet, o cierre sesión en Google Drive y vuelva a iniciarla, y guarde de nuevo.",
+            "drive-read": "No se pudo leer {{name}} de Google Drive. Compruebe la conexión a Internet, o cierre sesión en Google Drive y vuelva a iniciarla, e inténtelo de nuevo."
+        }
+    },
     "editor": {
         "saveconnect": "Para guardar el archivo, por favor conecte su XRP o inicie sesión en Google Drive."
     },

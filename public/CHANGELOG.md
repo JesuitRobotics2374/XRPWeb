@@ -1,3 +1,14 @@
+# Version 2.1.2-2374.1 (Jesuit Robotics 2374)
+
+This is Team 2374's copy of XRPCode, with fixes for losing work when saving.
+
+- A file is marked saved only after the XRP confirms it, and you are told where it was saved
+- If a save fails, you are told why, and your old file is kept
+- RUN no longer uses old code when a save fails
+- Closing one tab no longer breaks saving in the others
+- Accented characters and emoji are saved and opened correctly
+- Google Drive sign-in may not be available on this site. Save to the XRP instead
+
 # Version 2.1.2 ![Bluetooth](Bluetooth_FM_Black.png) BIG BLUETOOTH UPDATE ![Bluetooth](Bluetooth_FM_Black.png)
 
 ### * Connect via USB cable and *update* to get new bluetooth changes *

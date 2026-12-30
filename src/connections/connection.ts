@@ -30,6 +30,8 @@ abstract class Connection {
 
     protected textEncoder: TextEncoder = new TextEncoder();
     private textDecoder: TextDecoder = new TextDecoder();
+    // Keeps a character that is split across two reads until the rest arrives
+    private collectDecoder: TextDecoder = new TextDecoder();
     private specialForceOutputFlag: boolean = false;
     private catchOk: boolean = false;
     private isRunBusy = false;
@@ -373,7 +375,7 @@ abstract class Connection {
                     }
                 }
 
-                this.collectedData += this.textDecoder.decode(values);
+                this.collectedData += this.collectDecoder.decode(values, { stream: true });
 
                 // If raw flag set true, collect raw data for now
                 if (this.isCollectedRawData == true) {
@@ -398,6 +400,7 @@ abstract class Connection {
     startReaduntil(str: string) {
         this.readUntilStr = str;
         this.collectedData = '';
+        this.collectDecoder = new TextDecoder();
     }
 
     // Will stall js until finds line set by startReaduntil().
@@ -541,6 +544,12 @@ abstract class Connection {
     public async writeToDevice(str: string | Uint8Array) {
         this.connLogger.debug('Writing to device' + str);
     }
+
+    /**
+     * flushWrites - wait until everything given to writeToDevice has been sent.
+     * Bluetooth queues writes and returns before they go out.
+     */
+    public async flushWrites(): Promise<void> {}
 
     // Goes into raw mode and writes a command according to the XRP_SEND_BLOCK_SIZE then executes
     public async writeUtilityCmdRaw(

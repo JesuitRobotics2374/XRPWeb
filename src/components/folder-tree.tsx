@@ -1,3 +1,4 @@
+import { SaveError, saveErrorMessage } from '@/utils/save-error';
 import { FolderItem } from '@/utils/types';
 import { Tree, NodeApi, NodeRendererProps } from 'react-arborist';
 import { RiArrowDownSFill, RiArrowRightSFill } from 'react-icons/ri';
@@ -539,14 +540,32 @@ function FolderTree(treeProps: TreeProps) {
                                 newNode.fileId = file.id;
                             }
                         });
+                    if (!newNode.fileId) {
+                        AppMgr.getInstance().emit(
+                            EventType.EVENT_ALERT,
+                            saveErrorMessage(new SaveError('drive'), newNode.name),
+                        );
+                        return null;
+                    }
                 }
                 if (isConnected) {
                     // create the actual file in XRP
-                    await CommandToXRPMgr.getInstance().uploadFile(
-                        newNode.path + '/' + newNode.name,
-                        '',
-                        true,
-                    );
+                    try {
+                        await CommandToXRPMgr.getInstance().uploadFile(
+                            newNode.path + '/' + newNode.name,
+                            '',
+                            true,
+                        );
+                    } catch (error) {
+                        // for a Drive file the XRP only holds a copy, sent again on RUN
+                        if (!isLogin) {
+                            AppMgr.getInstance().emit(
+                                EventType.EVENT_ALERT,
+                                saveErrorMessage(error, newNode.name),
+                            );
+                            return null;
+                        }
+                    }
                 }
             }
         }

@@ -36,6 +36,8 @@ class GoogleAuthService {
     private _userProfile: UserProfile;
     private _modeLogger = logger.child({ module: 'googleapi' });
     private _tokenExpiryTime: number = 0;
+    /** Called with every new access token, including refreshed ones. */
+    onAccessToken: ((token: string) => void) | undefined;
     
     constructor() {
         this._googleAuthBackendUrl = import.meta.env.GOOGLE_AUTH_URL;
@@ -249,6 +251,7 @@ class GoogleAuthService {
                 this._accessToken = data.access_token;
                 this._expiresIn = data.expires_in;
                 this._tokenExpiryTime = Date.now() + (data.expires_in * 1000);
+                this.onAccessToken?.(data.access_token);
                 return data.access_token;
             } else {
                 throw new Error('Failed to get access token from backend response');

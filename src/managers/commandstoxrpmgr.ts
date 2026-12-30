@@ -12,6 +12,8 @@ import AppMgr, { EventType } from '@/managers/appmgr';
 import { ConnectionType } from '@/utils/types';
 import logger from '@/utils/logger';
 import { firmwareLoaderUrl } from '@/utils/firmware-loader';
+import { SaveError } from '@/utils/save-error';
+import { UPLOAD_MARK, pythonString, uploadScript } from '@/utils/upload-script';
 
 declare global {
     interface Window {
@@ -38,6 +40,7 @@ export class CommandToXRPMgr {
     private lastRun: string | undefined = undefined;
 
     public BUSY: boolean = false;
+    private programRunning: boolean = false;
 
     // Set true so most terminal output gets passed to javascript terminal
     private DEBUG_CONSOLE_ON: boolean = true;
@@ -85,6 +88,36 @@ export class CommandToXRPMgr {
      */
     public setConnection(connection: Connection) {
         this.connection = connection;
+    }
+
+    /**
+     * connectionLost - the XRP is gone, so whatever was in progress is over. A
+     * command cut off by an unplugged cable can leave BUSY set, which would
+     * block every later command.
+     */
+    public connectionLost() {
+        if (!this.connection?.isConnected()) {
+            this.BUSY = false;
+            this.programRunning = false;
+        }
+    }
+
+    /**
+     * waitUntilIdle - wait for short background work (battery check, reading the
+     * file tree) to finish. Throws SaveError if a program is running or the XRP
+     * stays busy.
+     */
+    private async waitUntilIdle(): Promise<void> {
+        for (let tries = 0; tries < 80; tries++) {
+            if (this.programRunning) {
+                throw new SaveError('running');
+            }
+            if (!this.BUSY) {
+                return;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new SaveError('busy');
     }
 
     /*** Initial utilities  ***/
@@ -881,7 +914,7 @@ export class CommandToXRPMgr {
         // Got through and make sure entire path already exists
         const cmd = "import uos\n" +
             "try:\n" +
-            "    path = '" + path + "'\n" +
+            "    path = " + pythonString(path) + "\n" +
             "    path = path.split('/')\n" +
             "    builtPath = path[0]\n" +
             "    for i in range(1, len(path)+1):\n" +
@@ -906,141 +939,114 @@ export class CommandToXRPMgr {
     }
 
 
-    async uploadFile(filePath: string, fileContents: string | Uint8Array, usePercent: boolean = false, ensurePath: boolean = true) {
-        if (this.BUSY == true) {
-            return true;
+    /**
+     * uploadFile - save a file on the XRP. Returns only once the XRP has
+     * confirmed that the complete file is stored; otherwise throws SaveError and
+     * the previous version of the file is still there.
+     */
+    async uploadFile(filePath: string, fileContents: string | Uint8Array, usePercent: boolean = false, ensurePath: boolean = true): Promise<void> {
+        const bytes = typeof fileContents === 'string' ? new TextEncoder().encode(fileContents) : fileContents;
+
+        //[TODO] - This should be just the length of what is available. Not just 2MB
+        if (this.PROCESSOR == 2040 && bytes.length >= 2000000) {
+            throw new SaveError('too-large');
         }
 
+        await this.waitUntilIdle();
         if (ensurePath) {
-            const pathToFile = filePath.substring(0, filePath.lastIndexOf('/'));
-            await this.buildPath(pathToFile);
+            await this.buildPath(filePath.substring(0, filePath.lastIndexOf('/')));
+            await this.waitUntilIdle();
+        }
+        const connection = this.connection;
+        if (!connection?.isConnected()) {
+            throw new SaveError('not-connected');
         }
 
         this.BUSY = true;
-        if (usePercent)
-            AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, '0');
-
-        // Convert strings to binary
-        let bytes: Uint8Array | undefined = undefined;
-        if (typeof fileContents == "string") {
-            bytes = new Uint8Array(fileContents.length);
-            for (let i = 0; i < fileContents.length; i++) {
-                bytes[i] = fileContents.charCodeAt(i);
+        try {
+            const reply = await this.sendFile(connection, filePath, bytes, usePercent);
+            await this.leaveUpload(connection, reply !== undefined);
+            if (reply === undefined) {
+                throw new SaveError(connection.isConnected() ? 'not-confirmed' : 'interrupted');
             }
+            if (!reply.includes('saved')) {
+                const cause = reply.split('failed ')[1]?.split(' ')[0] ?? '';
+                const reason = cause === 'damaged' ? 'damaged' : cause === '28' ? 'no-space' : 'xrp-error';
+                throw new SaveError(reason, cause); // 28 = ENOSPC
+            }
+        } finally {
+            this.BUSY = false;
+        }
+        if (usePercent) {
+            AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, '100');
+        }
+    }
+
+    /**
+     * sendFile - run the upload script and send it the file.
+     * @returns the script's last status, or undefined if it never gave one
+     */
+    private async sendFile(connection: Connection, filePath: string, bytes: Uint8Array, usePercent: boolean): Promise<string | undefined> {
+        const blockSize = connection.XRP_SEND_BLOCK_SIZE;
+        const progress = (percent: number) => {
+            if (usePercent) AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, percent.toString());
+        };
+        const statusIn = (lines: string[] | undefined) => lines?.find((line) => line.includes(UPLOAD_MARK));
+
+        try {
+            progress(0);
+            // Wait for the script to answer: before that Ctrl-C is still on, and a
+            // 0x03 in the data would stop it.
+            const answer = statusIn(
+                await connection.writeUtilityCmdRaw(uploadScript(filePath, bytes, blockSize), true, 1, UPLOAD_MARK),
+            );
+            if (!answer?.includes('started')) {
+                return answer;
+            }
+            progress(3);
+
+            connection.startReaduntil(UPLOAD_MARK);
+            // The script reads whole blocks, and at least one, so pad the last one.
+            const blocks = Math.max(1, Math.ceil(bytes.length / blockSize));
+            for (let b = 0; b < blocks; b++) {
+                const block = new Uint8Array(blockSize).fill(255);
+                block.set(bytes.subarray(b * blockSize, (b + 1) * blockSize));
+                await connection.writeToDevice(block);
+                progress(3 + (92 * (b + 1)) / blocks);
+            }
+            await connection.flushWrites();
+
+            // 10 s of silence, plus 1 s per 20 KB for the XRP to check the file
+            let status = statusIn(await connection.haltUntilRead(1, 120 + 12 * Math.ceil(bytes.length / 20000)));
+
+            // Lost data leaves the script waiting for the rest, with Ctrl-C off.
+            // Give it filler until it finishes; the checksum then rejects the file.
+            for (let b = 0; b < Math.min(blocks, 40) && !status && connection.isConnected(); b++) {
+                await connection.writeToDevice(new Uint8Array(blockSize).fill(255));
+                await connection.flushWrites();
+                status = statusIn(await connection.haltUntilRead(1, 3));
+            }
+            return status;
+        } catch (error) {
+            this.cmdLogger.warn('upload interrupted: ' + error);
+            return undefined;
+        }
+    }
+
+    /**
+     * leaveUpload - back to the normal prompt. Never throws, since it says
+     * nothing about the file, and does not wait forever for an XRP that has
+     * stopped answering.
+     */
+    private async leaveUpload(connection: Connection, responding: boolean): Promise<void> {
+        const done = connection.getToNormal(3).catch((error) => {
+            this.cmdLogger.warn('no prompt after upload: ' + error);
+        });
+        if (responding) {
+            await done;
         } else {
-            bytes = fileContents;
+            await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 3000))]);
         }
-
-        //[TODO] - This should be just the length of what is available. Not just 2MB
-        if ( this.PROCESSOR == 2040 && bytes.length >= 2000000) {
-            alert("This file is at least 2MB, too large, not uploading");
-            return;
-        }
-
-
-        // https://forum.micropython.org/viewtopic.php?t=10659&p=58710
-        const writeFileScript = "import micropython\n" +
-            "import sys\n" +
-            "import time\n" +
-            "blocksize = " + this.connection?.XRP_SEND_BLOCK_SIZE + "\n" +
-            "micropython.kbd_intr(-1)\n" +
-            "time.sleep(0.035)\n" +
-            "print('started')\n" +
-            "w = open('" + filePath + "','wb')\n" +
-
-            "byte_count_to_read = " + bytes.length + "\n" +
-            "read_byte_count = 0\n" +
-            "read_buffer = bytearray(blocksize)\n" +
-            "specialStartIndex = 0\n" +
-            "specialEndIndex = blocksize \n" +
-            "if byte_count_to_read > 0:\n" +
-            "  while True:\n" +
-            "    read_byte_count = read_byte_count + sys.stdin.buffer.readinto(read_buffer, blocksize)\n" +
-
-            //"    if byte_count_to_read == -1:\n" +
-            //"        byte_count_to_read = int(read_buffer[0:7].decode('utf-8'))\n" +
-            //"        print(byte_count_to_read)\n" +
-            // "        sys.stdout.write('EOF')\n" +
-            //"        specialIndex = 7\n" +
-
-            "    if read_byte_count >= byte_count_to_read:\n" +
-            "        specialEndIndex = blocksize - (read_byte_count - byte_count_to_read)\n" +
-            "        read_byte_count = read_byte_count - blocksize + specialEndIndex\n" +
-
-            "    w.write(bytearray(read_buffer[0:specialEndIndex]))\n" +
-            //"    specialIndex = 0\n" +
-            // "    print(read_byte_count)\n" +
-            // "    sys.stdout.write('EOF')\n" +
-            //"    print('counts ' + str(read_byte_count) + ' of ' + str(byte_count_to_read))\n" +
-            "    if read_byte_count >= byte_count_to_read:\n" +
-            "        break\n" +
-            //"print('upload file done')\n" +
-            "w.close()\n" +
-
-            "micropython.kbd_intr(0x03)\n";
-
-
-
-        await this.connection?.writeUtilityCmdRaw(writeFileScript, true, 1, "started");  //we wait until we print started, otherwise we may write a binary ctl character before the micropython.kbd_intr(-1)
-
-        // https://stackoverflow.com/a/1127966
-        //var bytesLenStr = "" + bytes.length;
-        //while (bytesLenStr.length < 7) {
-        //    bytesLenStr = "0" + bytesLenStr;
-        //}
-        //await this.writeToDevice(bytesLenStr);
-
-        if(usePercent) {
-            AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, '3');
-        }
-
-        const numberOfChunks = Math.ceil(bytes.length / this.connection!.XRP_SEND_BLOCK_SIZE);
-        let currentPercent = 3;
-        const endingPercent = 100;
-        const percentStep = (endingPercent - currentPercent) / numberOfChunks;
-
-
-        let bytesSent = 0;
-        for (let b = 0; b < numberOfChunks; b++) {
-            let writeDataCMD = bytes.slice(b * this.connection!.XRP_SEND_BLOCK_SIZE, (b + 1) * this.connection!.XRP_SEND_BLOCK_SIZE);
-
-            bytesSent = bytesSent + writeDataCMD.length;
-
-            if (bytesSent == bytes.length && writeDataCMD.length < this.connection!.XRP_SEND_BLOCK_SIZE) {
-                const fillerArray = new Uint8Array(this.connection!.XRP_SEND_BLOCK_SIZE - writeDataCMD.length);
-                for (let i = 0; i < fillerArray.length; i++) {
-                    fillerArray[i] = 255;
-                }
-
-                const finalArray = new Uint8Array(writeDataCMD.length + fillerArray.length);
-                finalArray.set(writeDataCMD, 0);
-                finalArray.set(fillerArray, writeDataCMD.length);
-                writeDataCMD = finalArray;
-            }
-
-            await this.connection?.writeToDevice(writeDataCMD);
-
-            /*
-                        if(this.WRITER != undefined){
-                            // this.startReaduntil("EOF");
-                            await this.WRITER.write(writeDataCMD);
-                            //console.log("Sent file chunk: " + b);
-                            // await this.haltUntilRead(0);
-                        }else{
-                            if(this.DEBUG_CONSOLE_ON) console.log("%cNot writing to device, none connected", "color: red");
-                        }
-            */
-
-            currentPercent = currentPercent + percentStep;
-            this.cmdLogger.debug('UploadFile current percent: ' + currentPercent);
-            //if (usePercent) window.setPercent?.(currentPercent); TODO: show percentage
-            if (usePercent) 
-                AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, currentPercent.toString());    
-        }
-
-        // await this.haltUntilRead(1);
-        await this.connection?.getToNormal(3);
-        this.BUSY = false;
     }
 
     async uploadFiles(path: string, fileHandles: FileSystemFileHandle[]) {
@@ -1177,10 +1183,7 @@ export class CommandToXRPMgr {
     
     async updateMainFile(fileToEx: string): Promise<string> {
 
-        if (this.BUSY == true) {
-            return "";
-        }
-        this.BUSY = true;
+        await this.waitUntilIdle();
 
         let fileToEx2 = fileToEx;
         if (fileToEx.startsWith('/')) {
@@ -1238,12 +1241,9 @@ export class CommandToXRPMgr {
             "   import XRPLib.resetbot";
 
         if (this.lastRun == undefined || this.lastRun != fileToEx) {
-            this.BUSY = false; // make sure we are not busy before uploading the file
             await this.uploadFile("//main.py", value, true); //no need to save the main file again if it is the same file to execute.
-            this.BUSY = true; // make sure we are busy after uploading the file
         }
         this.lastRun = fileToEx;
-        this.BUSY = false;
 
         return value;
     }
@@ -1287,8 +1287,13 @@ export class CommandToXRPMgr {
 
         lines = cleanUp + lines;
 
-        await this.connection?.goCommand(lines);
-        this.BUSY = false;
+        this.programRunning = true;
+        try {
+            await this.connection?.goCommand(lines);
+        } finally {
+            this.programRunning = false;
+            this.BUSY = false;
+        }
         if (this.DEBUG_CONSOLE_ON) this.cmdLogger.debug("fcg: out of executeLines");
 
         // Make sure to update the filesystem as there is a small chance that the program saved something like a log file.

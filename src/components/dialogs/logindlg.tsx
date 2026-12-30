@@ -48,10 +48,9 @@ function GoogleLoginDlg({ toggleDialog }: LoginDgProps) {
                     name: data.name,
                     email: data.email,
                 });
-                await CommandToXRPMgr.getInstance().uploadFile(
-                    adminFilePath,
-                    content?.toString() ?? '',
-                );
+                await CommandToXRPMgr.getInstance()
+                    .uploadFile(adminFilePath, content?.toString() ?? '')
+                    .catch((err) => console.error('Could not write admin.json:', err));
             }
         }
     };
