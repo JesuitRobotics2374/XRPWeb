@@ -542,6 +542,12 @@ abstract class Connection {
         this.connLogger.debug('Writing to device' + str);
     }
 
+    /**
+     * flushWrites - wait until everything given to writeToDevice has been sent.
+     * Bluetooth queues writes and returns before they go out.
+     */
+    public async flushWrites(): Promise<void> {}
+
     // Goes into raw mode and writes a command according to the XRP_SEND_BLOCK_SIZE then executes
     public async writeUtilityCmdRaw(
         cmdStr: string,

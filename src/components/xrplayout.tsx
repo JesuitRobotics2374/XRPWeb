@@ -24,6 +24,7 @@ import { useLocalStorage } from 'usehooks-ts';
 import { StorageKeys } from '@/utils/localstorage';
 import EditorMgr, { EditorStore } from '@/managers/editormgr';
 import { CreateEditorTab } from '@/utils/editorUtils';
+import SaveStatus from '@/components/save-status';
 import XRPDashboard from '@/components/dashboard/xrp-dashboard';
 import AIChat from '@/components/chat/ai-chat';
 import { useTranslation } from 'react-i18next';
@@ -448,6 +449,7 @@ function XRPLayout({ forwardedref }: XRPLayoutProps) {
                 onAction={handleActions}
                 onRenderTab={onRenderTab}
             />
+            <SaveStatus />
             <Dialog isOpen={false} toggleDialog={toggleDialog} ref={dialogRef}>
                 {dialogContent}
             </Dialog>

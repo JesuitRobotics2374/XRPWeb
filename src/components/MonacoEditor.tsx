@@ -268,13 +268,13 @@ const MonacoEditor = ({
             EditorMgr.getInstance().hasEditorSession(tabId) &&
             !EditorMgr.getInstance().hasSubscription(tabId)
         ) {
-            AppMgr.getInstance().on(EventType.EVENT_THEME, (theme) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_THEME, (theme) => {
                 console.log('Monaco set theme to ${selectedTheme}');
                 if (editor.current != null)
                     monaco.editor.setTheme(theme === Themes.DARK ? 'Default Dark Modern' : 'vs');
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_EDITOR_LOAD, (content) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_EDITOR_LOAD, (content) => {
                 console.log('Editor Content', content);
                 const session: EditorSession | undefined =
                     EditorMgr.getInstance().getEditorSession(tabId);
@@ -290,7 +290,7 @@ const MonacoEditor = ({
                 updateReadOnlyState();
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_FONTCHANGE, (change) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_FONTCHANGE, (change) => {
                 const activeTab = localStorage
                     .getItem(StorageKeys.ACTIVETAB)
                     ?.replace(/^"|"$/g, '');
@@ -306,20 +306,20 @@ const MonacoEditor = ({
                 }
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_SAVE_EDITOR, () => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_SAVE_EDITOR, () => {
                 const code = editor.current?.getValue();
                 if (code !== undefined) {
                     SaveEditor(code);
                 }
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_EDITOR_NAME_CHANGED, (names) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_EDITOR_NAME_CHANGED, (names) => {
                 const newNames = JSON.parse(names);
                 if (newNames.oldId !== nameRef.current) return;
                 setName(newNames.newId);
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_LOGIN_STATUS, (status) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_LOGIN_STATUS, (status) => {
                 if (status === LoginStatus.LOGGED_IN || status === LoginStatus.LOGGED_OUT) {
                     updateReadOnlyState();
                 }

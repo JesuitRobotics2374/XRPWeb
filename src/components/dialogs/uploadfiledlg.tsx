@@ -6,6 +6,7 @@ import DialogFooter from './dialog-footer';
 import { CommandToXRPMgr } from '@/managers/commandstoxrpmgr';
 import { useTranslation } from 'react-i18next';
 import { Constants } from '@/utils/constants';
+import { SaveError, saveErrorMessage } from '@/utils/save-error';
 import { fireGoogleUserTree, getUsernameFromEmail } from '@/utils/google-utils';
 
 type UploadFileDlgProps = {
@@ -31,10 +32,13 @@ function UploadFileDlg({ files, toggleDialog }: UploadFileDlgProps) {
         const loginNow = appMgr.authService.isLogin;
         const connectedNow = appMgr.getConnection()?.isConnected() ?? false;
 
+        let failure: string | undefined;
+        let current = '';
         appMgr.emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);
 
         try {
             for (const file of fileList) {
+                current = file.name;
                 const path = selectedFolder + '/' + file.name;
                 if (loginNow) {
                     const minetype = file.name.includes('.py')
@@ -44,7 +48,9 @@ function UploadFileDlg({ files, toggleDialog }: UploadFileDlgProps) {
                           : 'text/plain';
                     const blob = new Blob([file.content], { type: minetype });
 
-                    await appMgr.driveService.uploadFile(blob, file.name, minetype, gFolderId);
+                    if (!(await appMgr.driveService.uploadFile(blob, file.name, minetype, gFolderId))) {
+                        throw new SaveError('drive');
+                    }
                 } else if (connectedNow) {
                     await CommandToXRPMgr.getInstance().uploadFile(path, file.content, true);
                 }
@@ -59,8 +65,14 @@ function UploadFileDlg({ files, toggleDialog }: UploadFileDlgProps) {
             } else if (connectedNow) {
                 await CommandToXRPMgr.getInstance().getOnBoardFSTree();
             }
+        } catch (error) {
+            console.error(`Error uploading ${current}:`, error);
+            failure = saveErrorMessage(error, current);
         } finally {
             appMgr.emit(EventType.EVENT_UPLOAD_DONE, '');
+        }
+        if (failure !== undefined) {
+            appMgr.emit(EventType.EVENT_ALERT, failure);
         }
     };
 

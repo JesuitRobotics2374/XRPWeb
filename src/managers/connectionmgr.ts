@@ -249,6 +249,7 @@ export default class ConnectionMgr {
                 );
             }
         } else if (state === ConnectionState.Disconnected) {
+            this.cmdToXRPMgr.connectionLost();
             this.appMgr.emit(
                 EventType.EVENT_CONNECTION_STATUS,
                 ConnectionState.Disconnected.toString(),
@@ -331,6 +332,13 @@ export default class ConnectionMgr {
             this.xrpID = await this.cmdToXRPMgr.checkIfNeedUpdate();
         }
         this.IDSet(connType);
+    }
+
+    /**
+     * getXrpName - the connected XRP's name as shown next to the RUN button
+     */
+    public getXrpName(): string {
+        return this.xrpID ? `XRP-${this.xrpID.slice(-5)}` : 'XRP';
     }
 
     /**

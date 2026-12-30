@@ -13,7 +13,8 @@ import Button from '@/widgets/button';
 import { Constants } from '@/utils/constants';
 import { CommandToXRPMgr } from '@/managers/commandstoxrpmgr';
 import { GoogleDriveFile } from '@/services/google-drive';
-import AppMgr from '@/managers/appmgr';
+import AppMgr, { EventType } from '@/managers/appmgr';
+import { SaveError, saveErrorMessage } from '@/utils/save-error';
 
 type RestoreDlgProps = {
     toggleDialog: () => void;
@@ -35,6 +36,7 @@ function RestoreDlg({ toggleDialog }: RestoreDlgProps) {
      */
     const beginRestore = async () => {
         setIsRestore(true);
+        let current = '';
         const runRestore = async () => {
             // Need to get a list of Google Drive files under the XRPCODE_BACKUP folder
             const xrpCodeBackupFolder = await AppMgr.getInstance().driveService.findFolderByName(
@@ -66,6 +68,7 @@ function RestoreDlg({ toggleDialog }: RestoreDlgProps) {
             const processFiles = async (gfiles: GoogleDriveFile[], path: string) => {
                 for (const child of gfiles) {
                     setProgressItem(child.name);
+                    current = child.name;
                     // for each child, if it is a file, restore it to the XRP Robot folder
                     if (child.mimeType === 'application/vnd.google-apps.folder') {
                         // create the folder
@@ -85,10 +88,13 @@ function RestoreDlg({ toggleDialog }: RestoreDlgProps) {
                         const content = await AppMgr.getInstance().driveService.getFileContents(
                             child.id,
                         );
+                        if (content === null) {
+                            throw new SaveError('drive-read');
+                        }
                         // restore the file
                         await CommandToXRPMgr.getInstance().uploadFile(
                             filePath,
-                            content || '',
+                            content,
                             true,
                         );
                     }
@@ -106,6 +112,16 @@ function RestoreDlg({ toggleDialog }: RestoreDlgProps) {
                 console.error('Error during restore:', error.stack ?? error.message);
             } else {
                 console.error('Error during restore:', String(error));
+            }
+            if (error instanceof SaveError) {
+                // replaces this dialog, so files that were not restored are not
+                // mistaken for a finished restore
+                toggleDialog();
+                AppMgr.getInstance().emit(
+                    EventType.EVENT_ALERT,
+                    saveErrorMessage(error, current),
+                );
+                return;
             }
         }
         setIsRestore(false);

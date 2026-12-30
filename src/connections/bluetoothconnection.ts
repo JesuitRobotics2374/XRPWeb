@@ -749,6 +749,10 @@ export class BluetoothConnection extends Connection {
         }
     }
 
+    public async flushWrites(): Promise<void> {
+        await this.Queue;
+    }
+
     /**
      * writeToDataDevice
      * @param Uint8Array

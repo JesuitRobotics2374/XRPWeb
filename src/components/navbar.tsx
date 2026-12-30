@@ -83,6 +83,7 @@ import ProgressDlg from '@/components/dialogs/progressdlg';
 import ConfirmationDlg from '@components/dialogs/confirmdlg';
 import React from 'react';
 import { CreateEditorTab } from '@/utils/editorUtils';
+import { SaveError, saveErrorMessage } from '@/utils/save-error';
 import ChangeLogDlg from '@components/dialogs/changelog';
 import { Actions, IJsonTabNode } from 'flexlayout-react';
 import { fireGoogleUserTree, getUsernameFromEmail } from '@/utils/google-utils';
@@ -277,7 +278,15 @@ function NavBar({ layoutref }: NavBarProps) {
                 const isConnected = AppMgr.getInstance().getConnection()?.isConnected();
                 if (authService.isLogin) {
                     // get the content from Google Drive
-                    await loadGoogleEditor(mewFileData, fileType, filename);
+                    if (!(await loadGoogleEditor(mewFileData, fileType, filename))) {
+                        // Do not leave an empty tab open: saving it would
+                        // overwrite the real file with nothing.
+                        EditorMgr.getInstance().RemoveEditorTab(tabId);
+                        const nextTab = EditorMgr.getInstance().RemoveEditor(tabId);
+                        if (nextTab) {
+                            setActiveTab(nextTab);
+                        }
+                    }
                 } else if (isConnected) {
                     // Over Bluetooth a read takes a second or more: show a spinner,
                     // unless another dialog (e.g. the firmware wizard) is open.
@@ -493,19 +502,32 @@ function NavBar({ layoutref }: NavBarProps) {
      * @param filePathData
      * @param fileType
      * @param filename
+     * @returns false, after telling the user, if the file could not be read
      */
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    async function loadGoogleEditor(filePathData: NewFileData, fileType: FileType, filename: any) {
-        await driveService.getFileContents(filePathData.gpath || '').then((fileContent) => {
+    async function loadGoogleEditor(
+        filePathData: NewFileData,
+        fileType: FileType,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        filename: any,
+    ): Promise<boolean> {
+        return await driveService.getFileContents(filePathData.gpath || '').then((fileContent) => {
+            if (fileContent === null) {
+                AppMgr.getInstance().emit(
+                    EventType.EVENT_ALERT,
+                    saveErrorMessage(new SaveError('drive-read'), filename),
+                );
+                return false;
+            }
             let content;
             if (fileType === FileType.BLOCKLY) {
-                const lines: string[] | undefined = fileContent?.split('##XRPBLOCKS ');
-                content = lines?.slice(-1)[0];
+                const lines: string[] = fileContent.split('##XRPBLOCKS ');
+                content = lines.slice(-1)[0];
             } else {
                 content = fileContent;
             }
             const loadContent = { name: filename, path: filePathData.path, content: content };
             AppMgr.getInstance().emit(EventType.EVENT_EDITOR_LOAD, JSON.stringify(loadContent));
+            return true;
         });
     }
 
@@ -550,6 +572,12 @@ function NavBar({ layoutref }: NavBarProps) {
                 .uploadFile(blob, data.name, minetype, data.parentId ?? undefined)
                 .then((file) => {
                     console.log('New file created in Google Drive: ', file);
+                    if (!file) {
+                        AppMgr.getInstance().emit(
+                            EventType.EVENT_ALERT,
+                            saveErrorMessage(new SaveError('drive'), data.name),
+                        );
+                    }
                     // update the file ID in the editor session
                     const editorMgr = EditorMgr.getInstance();
                     const searchParams: EdSearchParams = {
@@ -572,6 +600,12 @@ function NavBar({ layoutref }: NavBarProps) {
                 .uploadFile(data.path, '')
                 .then(() => {
                     CommandToXRPMgr.getInstance().getOnBoardFSTree();
+                })
+                .catch((error) => {
+                    AppMgr.getInstance().emit(
+                        EventType.EVENT_ALERT,
+                        saveErrorMessage(error, data.name),
+                    );
                 });
         }
     }
@@ -631,12 +665,6 @@ function NavBar({ layoutref }: NavBarProps) {
         console.log(t('saveFile'));
         if (EditorMgr.getInstance().hasEditorSession(activeTab)) {
             AppMgr.getInstance().emit(EventType.EVENT_SAVE_EDITOR, '');
-            AppMgr.getInstance().on(EventType.EVENT_UPLOAD_DONE, () => {
-                toggleDialog();
-                AppMgr.getInstance().eventOff(EventType.EVENT_UPLOAD_DONE);
-                setDialogContent(<div />);
-                toggleDialog();
-            });
         } else {
             setDialogContent(
                 <AlertDialog alertMessage={t('no-activetab')} toggleDialog={toggleDialog} />,
@@ -695,6 +723,14 @@ function NavBar({ layoutref }: NavBarProps) {
                     .driveService.uploadFile(blob, fileData.name, minetype, fileData.gparentId)
                     .then((file) => {
                         console.log(file);
+                        if (!file) {
+                            // keep the tab: it holds the only copy
+                            AppMgr.getInstance().emit(
+                                EventType.EVENT_ALERT,
+                                saveErrorMessage(new SaveError('drive'), fileData.name, true),
+                            );
+                            return;
+                        }
                         const username = getUsernameFromEmail(
                             AppMgr.getInstance().authService.userProfile.email,
                         );
@@ -702,8 +738,8 @@ function NavBar({ layoutref }: NavBarProps) {
                         const newFileData: NewFileData = {
                             parentId: '',
                             path: fileData.path + '/' + fileData.name,
-                            gpath: file?.id,
-                            name: file?.name || '',
+                            gpath: file.id,
+                            name: file.name,
                             filetype: fileData.filetype,
                             content: session.content || '',
                         };
@@ -713,20 +749,30 @@ function NavBar({ layoutref }: NavBarProps) {
                 // upload the file as new file path and name to XRP
                 AppMgr.getInstance().emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);
                 const path = fileData.path + fileData.name;
-                await CommandToXRPMgr.getInstance()
-                    .uploadFile(path, session.content || '', true)
-                    .then(async () => {
-                        AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
-                        const newFileData: NewFileData = {
-                            parentId: '',
-                            path: fileData.path + fileData.name,
-                            name: fileData.name,
-                            filetype: fileData.filetype,
-                            content: session.content || '',
-                        };
-                        await CommandToXRPMgr.getInstance().getOnBoardFSTree();
-                        RemoveAndSwitchTab(newFileData);
-                    });
+                try {
+                    await CommandToXRPMgr.getInstance().uploadFile(
+                        path,
+                        session.content || '',
+                        true,
+                    );
+                } catch (error) {
+                    AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
+                    AppMgr.getInstance().emit(
+                        EventType.EVENT_ALERT,
+                        saveErrorMessage(error, fileData.name, true),
+                    );
+                    return;
+                }
+                AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
+                const newFileData: NewFileData = {
+                    parentId: '',
+                    path: fileData.path + fileData.name,
+                    name: fileData.name,
+                    filetype: fileData.filetype,
+                    content: session.content || '',
+                };
+                await CommandToXRPMgr.getInstance().getOnBoardFSTree();
+                RemoveAndSwitchTab(newFileData);
             }
         }
     }
@@ -805,11 +851,6 @@ function NavBar({ layoutref }: NavBarProps) {
                     const blocksFileId = editorSession.gpath;
                     const blocksParentId = editorSession.gparentId;
 
-                    const trashFolderId = await driveService.ensureTrashFolder();
-                    if (trashFolderId && blocksFileId && blocksParentId) {
-                        await driveService.moveFile(blocksFileId, blocksParentId, trashFolderId);
-                    }
-
                     const minetype = 'text/x-python';
                     const blob = new Blob([code], { type: minetype });
                     const uploaded = await driveService.uploadFile(
@@ -818,8 +859,22 @@ function NavBar({ layoutref }: NavBarProps) {
                         minetype,
                         blocksParentId ?? undefined,
                     );
+                    if (!uploaded) {
+                        appMgr.eventOff(EventType.EVENT_GENPYTHON_DONE);
+                        AppMgr.getInstance().emit(
+                            EventType.EVENT_ALERT,
+                            saveErrorMessage(new SaveError('drive'), newFileData.name),
+                        );
+                        return;
+                    }
 
-                    newFileData.gpath = uploaded?.id;
+                    // the Python file exists, so the blocks file can go
+                    const trashFolderId = await driveService.ensureTrashFolder();
+                    if (trashFolderId && blocksFileId && blocksParentId) {
+                        await driveService.moveFile(blocksFileId, blocksParentId, trashFolderId);
+                    }
+
+                    newFileData.gpath = uploaded.id;
                     newFileData.gparentId = blocksParentId;
                     newFileData.path = editorSession.path.split('.blocks')[0] + '.py';
 
@@ -839,6 +894,18 @@ function NavBar({ layoutref }: NavBarProps) {
                         getUsernameFromEmail(authService.userProfile.email) ?? '',
                     );
                 } else if (isConnected) {
+                    // save the file to python
+                    const path = editorSession.path.split('.blocks')[0] + '.py';
+                    try {
+                        await CommandToXRPMgr.getInstance().uploadFile(path, code);
+                    } catch (error) {
+                        appMgr.eventOff(EventType.EVENT_GENPYTHON_DONE);
+                        AppMgr.getInstance().emit(
+                            EventType.EVENT_ALERT,
+                            saveErrorMessage(error, newFileData.name),
+                        );
+                        return;
+                    }
                     // move the converted blockly file to /trash
                     await CommandToXRPMgr.getInstance().buildPath(Constants.TRASH_FOLDER); // ensure the trash folder exists
                     await CommandToXRPMgr.getInstance()
@@ -847,15 +914,9 @@ function NavBar({ layoutref }: NavBarProps) {
                             Constants.TRASH_FOLDER + '/' + editorSession.name,
                         )
                         .then(async () => {
-                            // save the file to python
-                            const path = editorSession.path.split('.blocks')[0] + '.py';
-                            await CommandToXRPMgr.getInstance()
-                                .uploadFile(path, code)
-                                .then(() => {
-                                    EditorMgr.getInstance().RemoveEditor(activeTab);
-                                    const tabId = CreateEditorTab(newFileData, layoutref);
-                                    setActiveTab(tabId);
-                                });
+                            EditorMgr.getInstance().RemoveEditor(activeTab);
+                            const tabId = CreateEditorTab(newFileData, layoutref);
+                            setActiveTab(tabId);
                             await CommandToXRPMgr.getInstance()
                                 .getFileContents(path)
                                 .then((content) => {
@@ -1209,7 +1270,12 @@ function NavBar({ layoutref }: NavBarProps) {
                     const beginExecution = async () => {
                         try {
                             // Save all unsaved editors before running
-                            await EditorMgr.getInstance().saveAllUnsavedEditors(activeTab);
+                            if (!(await EditorMgr.getInstance().saveAllUnsavedEditors(activeTab))) {
+                                // running now would run the old code
+                                setRunning(false);
+                                broadcastRunningState(false);
+                                return;
+                            }
 
                             // Update the main.js
                             const session: EditorSession | undefined =
@@ -1223,13 +1289,16 @@ function NavBar({ layoutref }: NavBarProps) {
 
                                     // if Google Drive, need to save the select tab to XRP first
                                     // get the file from Google Drive and save it to XRP
-                                    AppMgr.getInstance()
+                                    await AppMgr.getInstance()
                                         .driveService.getFileContents(session.gpath || '')
                                         .then(async (fileContent) => {
+                                            if (fileContent === null) {
+                                                throw new SaveError('drive-read');
+                                            }
                                             await CommandToXRPMgr.getInstance()
                                                 .uploadFile(
                                                     session?.path || '',
-                                                    fileContent || '',
+                                                    fileContent,
                                                     true,
                                                 )
                                                 .then(async () => {
@@ -1254,6 +1323,15 @@ function NavBar({ layoutref }: NavBarProps) {
                             }
                         } catch (err) {
                             console.log(err);
+                            setRunning(false);
+                            broadcastRunningState(false);
+                            if (err instanceof SaveError) {
+                                const session = EditorMgr.getInstance().getEditorSession(activeTab);
+                                AppMgr.getInstance().emit(
+                                    EventType.EVENT_ALERT,
+                                    saveErrorMessage(err, session?.name ?? ''),
+                                );
+                            }
                         }
                     };
 

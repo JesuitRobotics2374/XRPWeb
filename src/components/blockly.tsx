@@ -334,7 +334,7 @@ function BlocklyEditor({ tabId, tabName }: BlocklyEditorProps) {
             EditorMgr.getInstance().hasEditorSession(tabId) &&
             !EditorMgr.getInstance().hasSubscription(tabId)
         ) {
-            AppMgr.getInstance().on(EventType.EVENT_THEME, (theme) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_THEME, (theme) => {
                 const ws = EditorMgr.getInstance().getEditorSession(tabId)?.workspace;
 
                 if (ws) {
@@ -345,7 +345,7 @@ function BlocklyEditor({ tabId, tabName }: BlocklyEditorProps) {
                 }
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_EDITOR_LOAD, (content) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_EDITOR_LOAD, (content) => {
                 const loadContent = JSON.parse(content);
                 const session: EditorSession | undefined =
                     EditorMgr.getInstance().getEditorSession(tabId);
@@ -374,13 +374,13 @@ function BlocklyEditor({ tabId, tabName }: BlocklyEditorProps) {
                 isLoadingRef.current = false;
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_BLOCKLY_TOOLBOX_UPDATED, () => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_BLOCKLY_TOOLBOX_UPDATED, () => {
                 // react-blockly calls workspace.updateToolbox when toolboxConfiguration changes.
                 // Do not remount — remounting resets scroll/zoom and moves blocks on screen.
                 setToolboxRevision((prev) => prev + 1);
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_EDITOR_TAB_SELECTED, (selectedTabId) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_EDITOR_TAB_SELECTED, (selectedTabId) => {
                 const ws = EditorMgr.getInstance().getEditorSession(tabId)?.workspace;
                 if (!ws) {
                     return;
@@ -392,7 +392,7 @@ function BlocklyEditor({ tabId, tabName }: BlocklyEditorProps) {
                 requestAnimationFrame(() => restoreViewportForTab(ws));
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_GENPYTHON, (activeTab) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_GENPYTHON, (activeTab) => {
                 if (tabId === activeTab) {
                     const session: EditorSession | undefined =
                     EditorMgr.getInstance().getEditorSession(activeTab);
@@ -406,17 +406,17 @@ function BlocklyEditor({ tabId, tabName }: BlocklyEditorProps) {
                 }
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_SAVE_EDITOR, () => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_SAVE_EDITOR, () => {
                 saveEditor();
             });
 
-            AppMgr.getInstance().on(EventType.EVENT_EDITOR_NAME_CHANGED, (names) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_EDITOR_NAME_CHANGED, (names) => {
                 const newNames = JSON.parse(names);
                 if (newNames.oldId !== nameRef.current) return;
                 setName(newNames.newId);
             });            
 
-            AppMgr.getInstance().on(EventType.EVENT_LOGIN_STATUS, (status) => {
+            EditorMgr.getInstance().subscribe(tabId, EventType.EVENT_LOGIN_STATUS, (status) => {
                 if (status === LoginStatus.LOGGED_IN || status === LoginStatus.LOGGED_OUT) {
                     evaluateEditBlocked();
                 }

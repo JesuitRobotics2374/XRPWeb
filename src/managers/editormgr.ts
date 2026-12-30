@@ -7,6 +7,7 @@ import { Constants } from '@/utils/constants';
 import { Workspace } from 'react-blockly';
 import i18n from '@/utils/i18n';
 import { GoogleDriveFile } from '@/services/google-drive';
+import { SaveError, saveErrorMessage } from '@/utils/save-error';
 
 /**
  * EditorSession - Editor session object
@@ -28,6 +29,8 @@ export type EditorSession = {
     /** Saved pan/zoom so tab switches do not reset the Blockly viewport. */
     viewport?: { scrollX: number; scrollY: number; scale: number };
     lastUpdated?: Date;
+    /** Saved to Google Drive, but the copy on the XRP is still an older version. */
+    xrpCopyOutdated?: boolean;
 };
 
 /**
@@ -79,6 +82,9 @@ export default class EditorMgr {
     private static instance: EditorMgr;
     private editorSessions = new Map<string, EditorSession>();
     private layoutModel?: Model;
+    private saving = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    private subscriptions = new Map<string, Array<[EventType, (...args: any[]) => void]>>();
 
     /**
      * Constructor
@@ -126,17 +132,11 @@ export default class EditorMgr {
     public RemoveEditor(id: string): string | undefined {
         console.log('RemoveEditor: ', id);
         if (this.editorSessions.has(id)) {
-            const sesion = this.editorSessions.get(id);
-            // clean up the event subscriptions
-            const appMgr = AppMgr.getInstance();
-            appMgr.eventOff(EventType.EVENT_THEME);
-            appMgr.eventOff(EventType.EVENT_EDITOR_LOAD);
-            if (sesion?.type === EditorType.BLOCKLY) {
-                appMgr.eventOff(EventType.EVENT_GENPYTHON);
-            } else if (sesion?.type === EditorType.PYTHON) {
-                appMgr.eventOff(EventType.EVENT_FONTCHANGE);
-            }
-            appMgr.eventOff(EventType.EVENT_SAVE_EDITOR);
+            // clean up this tab's event subscriptions, and only this tab's
+            this.subscriptions
+                .get(id)
+                ?.forEach(([event, handler]) => AppMgr.getInstance().eventOff(event, handler));
+            this.subscriptions.delete(id);
             this.editorSessions.delete(id);
             this.RemoveFromLocalStorage(id);
         }
@@ -152,6 +152,18 @@ export default class EditorMgr {
             }
         }
         return undefined;
+    }
+
+    /**
+     * subscribe - listen to an app event on behalf of a tab, until it is closed
+     * @param id - editor session id
+     * @param event
+     * @param handler
+     */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    public subscribe(id: string, event: EventType, handler: (...args: any[]) => void) {
+        AppMgr.getInstance().on(event, handler);
+        this.subscriptions.set(id, [...(this.subscriptions.get(id) ?? []), [event, handler]]);
     }
 
     /**
@@ -355,76 +367,131 @@ export default class EditorMgr {
      * saveEditor - save the editor code
      * @param id
      * @param code
+     * @returns true once the XRP or Google Drive has confirmed the save. When it
+     * fails the user is told why and the file stays marked as changed.
      */
-    public async saveEditor(id: string, code: string) {
+    public async saveEditor(id: string, code: string): Promise<boolean> {
         const session = this.editorSessions.get(id);
-        if (session) {
-            // Google Drive files can only be saved while signed in to Google
-            // Drive. When signed out, block the save (menu/Ctrl-S) and tell the
-            // user to sign back in.
-            if (session.gpath && !AppMgr.getInstance().authService.isLogin) {
-                AppMgr.getInstance().emit(EventType.EVENT_ALERT, i18n.t('editGoogleLoginRequired'));
-                return;
-            }
+        if (!session || this.saving) {
+            return false;
+        }
+        const appMgr = AppMgr.getInstance();
+        const isLogin = appMgr.authService.isLogin;
+        const isConnected = appMgr.getConnection()?.isConnected() ?? false;
 
-            const isConnected = AppMgr.getInstance().getConnection()?.isConnected() ?? false;
-            if (!isConnected && !AppMgr.getInstance().authService.isLogin) {
-                // show a dialog to inform user to connect to XRP or login to Google Drive
-                AppMgr.getInstance().emit(EventType.EVENT_ALERT, i18n.t('editor.saveconnect'));
-                return;
-            }
+        // Google Drive files can only be saved while signed in to Google
+        // Drive. When signed out, block the save (menu/Ctrl-S) and tell the
+        // user to sign back in.
+        if (session.gpath && !isLogin) {
+            appMgr.emit(EventType.EVENT_ALERT, i18n.t('editGoogleLoginRequired'));
+            return false;
+        }
+        if (!isConnected && !session.gpath) {
+            // nowhere to save: ask the user to connect or login to Google Drive
+            appMgr.emit(
+                EventType.EVENT_ALERT,
+                i18n.t(isLogin ? 'not-google-drive-file' : 'editor.saveconnect'),
+            );
+            return false;
+        }
 
-            if (isConnected) {
-                // save the session to XRP
-                AppMgr.getInstance().emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);
-                await CommandToXRPMgr.getInstance()
-                    .uploadFile(session.path, code, true)
-                    .then(() => {
-                        session.isModified = false;
-                        AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
-                        this.SelectEditorTab(id);
-                    });
-            }
+        this.saving = true;
+        let savedTo: string | undefined;
+        let failure: unknown;
+        appMgr.emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);
+        try {
+            savedTo = (await this.saveSession(session, code)).message;
+        } catch (error) {
+            console.error(`Error saving ${session.name}:`, error);
+            failure = error;
+        } finally {
+            this.saving = false;
+            appMgr.emit(EventType.EVENT_UPLOAD_DONE, '');
+        }
 
-            if (AppMgr.getInstance().authService.isLogin) {
-                if (session.gpath) {
-                    const mineType =
-                        session.type === EditorType.PYTHON ? 'text/x-python' : 'application/json';
-                    const blob = new Blob([code], { type: mineType });
-                    const filename = session.path.split('/').pop();
+        if (savedTo === undefined) {
+            appMgr.emit(EventType.EVENT_ALERT, saveErrorMessage(failure, session.name, true));
+            return false;
+        }
+        appMgr.emit(EventType.EVENT_SAVED, savedTo);
+        this.SelectEditorTab(id);
 
-                    AppMgr.getInstance().emit(
-                        EventType.EVENT_SHOWPROGRESS,
-                        Constants.SHOW_PROGRESS,
-                    );
-                    await AppMgr.getInstance()
-                        .driveService.upsertFileToGoogleDrive(
-                            blob,
-                            filename ?? '',
-                            mineType,
-                            session.gpath,
-                        )
-                        .then(() => {
-                            session.isModified = false;
-                            AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, '100');
-                            AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
-                            this.SelectEditorTab(id);
-                        });
-                } else if (!isConnected) {
-                    AppMgr.getInstance().emit(
-                        EventType.EVENT_ALERT,
-                        i18n.t('not-google-drive-file'),
-                    );
+        // if a new file is not in the folder tree yet, read the tree again
+        if (isConnected && !session.gpath && !appMgr.IsFileExistsAtPath(session.path)) {
+            CommandToXRPMgr.getInstance().getOnBoardFSTree();
+        }
+        return true;
+    }
+
+    /**
+     * saveSession - save to where the file belongs: Google Drive for a Drive
+     * file (plus a copy on the XRP if connected), otherwise the XRP. Marks the
+     * session as saved only after that place has confirmed it.
+     * @returns the message saying where it was saved, and for a Drive file why
+     * the copy on the XRP could not be updated, if it couldn't
+     * @throws SaveError if it was not saved
+     */
+    private async saveSession(
+        session: EditorSession,
+        code: string,
+    ): Promise<{ message: string; copyError?: unknown }> {
+        const appMgr = AppMgr.getInstance();
+        const contentAtStart = session.content;
+        const isConnected = appMgr.getConnection()?.isConnected() ?? false;
+        const xrp = { xrp: appMgr.getXrpName() };
+        let message = i18n.t('save.toXrp', xrp);
+        let copyError: unknown;
+
+        if (isConnected || !session.gpath) {
+            try {
+                await CommandToXRPMgr.getInstance().uploadFile(session.path, code, true);
+                session.xrpCopyOutdated = false;
+            } catch (error) {
+                if (!session.gpath) {
+                    throw error;
                 }
+                copyError = error;
             }
+        }
 
-            // only if the XRP is connected and not a google drive file
-            if (session.path && isConnected && !session.gpath) {
-                // if the file does not exist in the folder tree, get the onboard file system tree
-                if (!AppMgr.getInstance().IsFileExistsAtPath(session.path)) {
-                    CommandToXRPMgr.getInstance().getOnBoardFSTree();
+        if (session.gpath) {
+            if (!appMgr.authService.isLogin) {
+                // Signed out: the XRP has the new code and can run it, but the
+                // file itself is still not saved.
+                if (copyError) {
+                    throw copyError;
                 }
+                return { message };
             }
+            session.xrpCopyOutdated = !isConnected || copyError !== undefined;
+            await this.saveToDrive(session, code);
+            message = i18n.t(
+                !isConnected ? 'save.toDrive' : copyError ? 'save.toDriveOnly' : 'save.toBoth',
+                xrp,
+            );
+        }
+
+        // Edits made while the save was in progress are not saved yet.
+        if (session.content === contentAtStart) {
+            session.isModified = false;
+        }
+        return { message, copyError };
+    }
+
+    /**
+     * saveToDrive - overwrite the session's Google Drive file
+     * @throws SaveError if Google Drive did not accept it
+     */
+    private async saveToDrive(session: EditorSession, code: string) {
+        const mimeType = session.type === EditorType.PYTHON ? 'text/x-python' : 'application/json';
+        const file = await AppMgr.getInstance().driveService.upsertFileToGoogleDrive(
+            new Blob([code], { type: mimeType }),
+            session.path.split('/').pop() || session.name,
+            mimeType,
+            session.gpath,
+        );
+        if (!file) {
+            throw new SaveError('drive');
         }
     }
 
@@ -442,7 +509,7 @@ export default class EditorMgr {
             path: session.path,
             gpath: session.gpath,
             isBlockly: session.type === EditorType.BLOCKLY,
-            isSavedToXRP: !session.isModified,
+            isSavedToXRP: !session.isModified && !session.xrpCopyOutdated,
             content: code,
         };
         // Update the session content with the new code
@@ -533,99 +600,56 @@ export default class EditorMgr {
 
     /**
      * Save all unsaved editors to the robot with progress tracking
-     * @returns Promise that resolves when all editors are saved
+     * @returns true when the robot has the current version of every open file.
+     * Otherwise the user has been told what failed, and running would use old code.
      */
-    public async saveAllUnsavedEditors(activeTab: string): Promise<void> {
-        const isConnected = AppMgr.getInstance().getConnection()?.isConnected() ?? false;
+    public async saveAllUnsavedEditors(activeTab: string): Promise<boolean> {
+        const appMgr = AppMgr.getInstance();
+        const isConnected = appMgr.getConnection()?.isConnected() ?? false;
         if (!isConnected) {
-            return; // Can't save if not connected
+            return true; // Can't save if not connected
         }
 
-        const isLogin = AppMgr.getInstance().authService.isLogin;
+        const unsaved = Array.from(this.editorSessions.values()).filter(
+            (session) => session.isModified || session.xrpCopyOutdated,
+        );
+        if (unsaved.length === 0) {
+            return true; // Nothing to save
+        }
 
-        // Get all unsaved editor sessions
-        const unsavedSessions: Array<{ id: string; session: EditorSession }> = [];
-        this.editorSessions.forEach((session, id) => {
-            if (session.isModified) {
-                unsavedSessions.push({ id, session });
+        const savedTo = new Set<string>();
+        let failure: string | undefined;
+        appMgr.emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);
+        for (const session of unsaved) {
+            const content = session.content;
+            if (!content) {
+                continue;
             }
-        });
-
-        if (unsavedSessions.length === 0) {
-            return; // Nothing to save
-        }
-
-        // Show progress dialog
-        AppMgr.getInstance().emit(EventType.EVENT_SHOWPROGRESS, Constants.SHOW_PROGRESS);
-
-        try {
-            const failedFiles: string[] = [];
-
-            // Save each editor sequentially
-            for (let i = 0; i < unsavedSessions.length; i++) {
-                const { id, session } = unsavedSessions[i];
-
-                // Update progress item name
-                const fileName = session.path.split('/').pop() || session.name;
-                AppMgr.getInstance().emit(EventType.EVENT_PROGRESS_ITEM, fileName);
-
-                try {
-                    // Get the current content for this editor
-                    const content = session.content;
-
-                    if (content) {
-                        if (isLogin && session.gpath) {
-                            // If Google user login, save to Google drive
-                            const mineType =
-                                session.type === EditorType.PYTHON
-                                    ? 'text/x-python'
-                                    : 'application/json';
-                            const blob = new Blob([content], { type: mineType });
-                            await AppMgr.getInstance().driveService.upsertFileToGoogleDrive(
-                                blob,
-                                fileName,
-                                mineType,
-                                session.gpath,
-                            );
-                        }
-
-                        // Save the editor
-                        await CommandToXRPMgr.getInstance().uploadFile(session.path, content, true);
-
-                        // Update session as saved
-                        session.isModified = false;
-
-                        // Save to localStorage
-                        this.SaveToLocalStorage(session, content);
-                    }
-
-                    // If Google user login, also save to Google drive
-                } catch (error) {
-                    console.error(`Error saving editor ${id} (${fileName}):`, error);
+            appMgr.emit(EventType.EVENT_PROGRESS_ITEM, session.name);
+            try {
+                const { message, copyError } = await this.saveSession(session, content);
+                if (copyError) {
+                    throw copyError;
                 }
+                savedTo.add(message);
+                this.SaveToLocalStorage(session, session.content ?? content);
+            } catch (error) {
+                console.error(`Error saving editor ${session.id} (${session.name}):`, error);
+                failure = saveErrorMessage(error, session.name, true);
+                break;
             }
-
-            if (failedFiles.length > 0) {
-                console.warn(
-                    `Failed to save ${failedFiles.length} file(s): ${failedFiles.join(', ')}`,
-                );
-            }
-
-            if (unsavedSessions.length > 0) {
-                this.SelectEditorTab(activeTab);
-            }
-
-            // Set progress to 100%
-            AppMgr.getInstance().emit(EventType.EVENT_PROGRESS, '100');
-
-            // Close progress dialog
-            AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
-        } catch (error) {
-            console.error('Error saving unsaved editors:', error);
-            // Close progress dialog even on error
-            AppMgr.getInstance().emit(EventType.EVENT_UPLOAD_DONE, '');
-            throw error;
         }
+        this.SelectEditorTab(activeTab);
+        appMgr.emit(EventType.EVENT_UPLOAD_DONE, '');
+
+        if (failure !== undefined) {
+            appMgr.emit(EventType.EVENT_ALERT, failure);
+            return false;
+        }
+        if (savedTo.size > 0) {
+            appMgr.emit(EventType.EVENT_SAVED, Array.from(savedTo).join(' '));
+        }
+        return true;
     }
 
     /**
@@ -714,13 +738,16 @@ export default class EditorMgr {
                     await AppMgr.getInstance()
                         .driveService.getFileContents(file.id)
                         .then(async (fileContent) => {
+                            if (fileContent === null) {
+                                throw new SaveError('drive-read');
+                            }
                             // Determine XRP path
                             const xrpPath = `${session.path.split('/').slice(0, -1).join('/')}/${fileName}`; // Adjust path as needed
 
                             // Upload to XRP
                             await CommandToXRPMgr.getInstance().uploadFile(
                                 xrpPath,
-                                fileContent || '',
+                                fileContent,
                                 true,
                             );
                         });

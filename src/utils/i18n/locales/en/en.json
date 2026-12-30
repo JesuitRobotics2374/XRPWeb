@@ -253,6 +253,26 @@
         "sendMessage": "Send message",
         "buddyTyping": "XRPCode Buddy is typing..."
     },
+    "save": {
+        "toXrp": "Saved to {{xrp}}",
+        "toDrive": "Saved to Google Drive",
+        "toBoth": "Saved to Google Drive and {{xrp}}",
+        "toDriveOnly": "Saved to Google Drive. The copy on {{xrp}} will be updated the next time you press RUN.",
+        "changesKept": "Your changes are still in this tab.",
+        "failed": {
+            "running": "{{name}} was not saved because a program is running on the XRP. Press STOP, then save again.",
+            "busy": "{{name}} was not saved because the XRP is busy. Wait a moment, then save again.",
+            "not-connected": "{{name}} was not saved because the XRP is not connected. Connect it, then save again.",
+            "interrupted": "{{name}} was not saved because the connection to the XRP was lost. Reconnect, then save again.",
+            "not-confirmed": "The XRP did not confirm that {{name}} was saved. Press the reset button on the XRP, reconnect, then save again.",
+            "damaged": "{{name}} was not saved because some of it was lost on the way to the XRP. Save again.",
+            "no-space": "{{name}} was not saved because the XRP is out of storage space. Delete files you no longer need, then save again.",
+            "too-large": "{{name}} was not saved because it is larger than 2 MB.",
+            "xrp-error": "{{name}} was not saved because the XRP could not write the file. Check that its folder still exists, then save again.",
+            "drive": "{{name}} was not saved to Google Drive. Check the internet connection, or sign out of Google Drive and back in, then save again.",
+            "drive-read": "{{name}} could not be read from Google Drive. Check the internet connection, or sign out of Google Drive and back in, then try again."
+        }
+    },
     "editor": {
         "saveconnect": "To save a file, please connect to the XRP or login to your Google Drive account."
     },

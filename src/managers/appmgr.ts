@@ -38,6 +38,7 @@ export enum EventType {
     EVENT_GENPYTHON = 'gen-python', // change python requestion
     EVENT_GENPYTHON_DONE = 'gen-python-done', // python code generation completed
     EVENT_SAVE_EDITOR = 'save-editor', // save editor event
+    EVENT_SAVED = 'saved', // a save was confirmed; the data says where
     EVENT_PROGRESS = 'progress', // progressbar event
     EVENT_UPLOAD_DONE = 'progress-done', // progress done event
     EVENT_MICROPYTHON_UPDATE = 'micropython-update', // request micropythong update
@@ -77,6 +78,7 @@ type Events = {
     [EventType.EVENT_GENPYTHON]: string;
     [EventType.EVENT_GENPYTHON_DONE]: string;
     [EventType.EVENT_SAVE_EDITOR]: string;
+    [EventType.EVENT_SAVED]: string;
     [EventType.EVENT_PROGRESS]: string;
     [EventType.EVENT_UPLOAD_DONE]: string;
     [EventType.EVENT_MICROPYTHON_UPDATE]: string;
@@ -124,7 +126,12 @@ export default class AppMgr {
 
     public static getInstance(): AppMgr {
         if (!AppMgr._instance) {
-            AppMgr._instance = new AppMgr();
+            const appMgr = new AppMgr();
+            // Google access tokens last about an hour. Drive needs each new one,
+            // or every save after the first hour fails.
+            appMgr._authService.onAccessToken = (token) =>
+                appMgr._driveService.setAccessToken(token);
+            AppMgr._instance = appMgr;
         }
         return this._instance;
     }
@@ -223,9 +230,12 @@ export default class AppMgr {
     /**
      * eventOff - turn off an event subscription
      * @param eventName
+     * @param handler - the handler to remove. Without it, every handler for the
+     * event is removed, including those of other components.
      */
-    public eventOff(eventName: EventType) {
-        this._emitter.off(eventName);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    public eventOff(eventName: EventType, handler?: (...args: any[]) => void) {
+        this._emitter.off(eventName, handler);
     }
 
     /**
@@ -265,6 +275,13 @@ export default class AppMgr {
      */
     public async republishConnectionId(): Promise<void> {
         await this._connectionMgr?.publishConnectionInfo();
+    }
+
+    /**
+     * getXrpName - the connected XRP's name, e.g. XRP-1a2b3
+     */
+    public getXrpName(): string {
+        return this._connectionMgr?.getXrpName() ?? 'XRP';
     }
 
     /**

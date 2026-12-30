@@ -156,7 +156,7 @@ export class FakeXRP extends Connection {
             this.files.set(target, written);
             this.print('saved ##XRPSAVE##\r\n\x04\x04>');
         } else {
-            this.print('failed checksum ##XRPSAVE##\r\n\x04\x04>');
+            this.print('failed damaged ##XRPSAVE##\r\n\x04\x04>');
         }
     }
 }
